@@ -153,3 +153,4 @@ if __name__ == "__main__":
 # Schema validator
 # DLQ handler
 # Circular buffer
+# Use IAM roles
