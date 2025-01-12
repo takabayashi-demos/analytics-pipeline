@@ -154,3 +154,4 @@ if __name__ == "__main__":
 # DLQ handler
 # Circular buffer
 # Use IAM roles
+# Sliding window aggregation
