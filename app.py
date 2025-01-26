@@ -155,3 +155,4 @@ if __name__ == "__main__":
 # Circular buffer
 # Use IAM roles
 # Sliding window aggregation
+# Async processor
