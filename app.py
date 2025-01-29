@@ -158,3 +158,19 @@ if __name__ == "__main__":
 # Async processor
 # Funnel analysis
 # JSON error handling
+
+
+# --- security: add rate limiting to processor ---
+"""Tests for processor in analytics-pipeline."""
+import pytest
+import time
+
+
+class TestProcessor:
+    """Test suite for processor operations."""
+
+    def test_health_endpoint(self, client):
+        """Health endpoint should return UP."""
+        response = client.get("/health")
+        assert response.status_code == 200
+        data = response.get_json()
