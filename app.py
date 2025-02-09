@@ -156,3 +156,4 @@ if __name__ == "__main__":
 # Use IAM roles
 # Sliding window aggregation
 # Async processor
+# Funnel analysis
