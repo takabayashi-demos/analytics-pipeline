@@ -157,3 +157,4 @@ if __name__ == "__main__":
 # Sliding window aggregation
 # Async processor
 # Funnel analysis
+# JSON error handling
