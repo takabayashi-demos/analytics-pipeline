@@ -174,3 +174,15 @@ class TestProcessor:
         response = client.get("/health")
         assert response.status_code == 200
         data = response.get_json()
+
+
+# --- refactor: extract pipeline into separate module ---
+"""Tests for validator in analytics-pipeline."""
+import pytest
+import time
+
+
+class TestValidator:
+    """Test suite for validator operations."""
+
+    def test_health_endpoint(self, client):
