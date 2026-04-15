@@ -158,3 +158,4 @@ if __name__ == "__main__":
 # Async processor
 # Funnel analysis
 # JSON error handling
+# Streaming SQL engine
