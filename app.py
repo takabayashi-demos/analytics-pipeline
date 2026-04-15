@@ -1,54 +1,73 @@
 """Analytics Pipeline - Walmart Platform
 Real-time analytics data processing.
 
-INTENTIONAL ISSUES (for demo):
-- Memory leak (accumulating events without limit) (bug)
-- No error handling on malformed events (bug)
-- Blocking processing with high latency (latency)
-- Exposed admin endpoint deletes all data (vulnerability)
+KNOWN ISSUES:
+- Memory leak (accumulating events without limit)
+- Blocking processing with high latency
 - Under-resourced (intentionally for scorecard demo)
 """
 from flask import Flask, request, jsonify
 import os, time, random, logging, threading
+from functools import wraps
 
 app = Flask(__name__)
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger("analytics-pipeline")
 
-# ❌ BUG: Memory leak - events accumulate forever
 events_buffer = []
 processed_count = 0
 error_count = 0
 pipeline_start = time.time()
 
+ADMIN_API_KEY = os.environ.get("ADMIN_API_KEY")
+
+
+def require_admin(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not ADMIN_API_KEY:
+            logger.error("ADMIN_API_KEY not configured — admin access denied")
+            return jsonify({"error": "admin access is disabled"}), 403
+        provided = request.headers.get("X-Admin-Key", "")
+        if not provided or provided != ADMIN_API_KEY:
+            logger.warning("Unauthorized admin access attempt from %s", request.remote_addr)
+            return jsonify({"error": "unauthorized"}), 401
+        return f(*args, **kwargs)
+    return decorated
+
+
 @app.route("/health")
 def health():
-    # ❌ BUG: Reports healthy even when memory is growing unbounded
-    mem_usage_mb = len(events_buffer) * 0.001  # rough estimate
+    mem_usage_mb = len(events_buffer) * 0.001
     return jsonify({
         "status": "UP",
         "service": "analytics-pipeline",
-        "version": "1.4.2",
+        "version": "1.4.3",
         "buffer_size": len(events_buffer),
         "memory_estimate_mb": round(mem_usage_mb, 2),
     })
+
 
 @app.route("/ready")
 def ready():
     return jsonify({"status": "READY"})
 
+
 @app.route("/api/v1/events", methods=["POST"])
 def ingest_event():
     global processed_count, error_count
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not data or not isinstance(data, dict):
+        return jsonify({"error": "invalid JSON body"}), 400
 
-    # ❌ BUG: No validation - crashes on malformed input
-    event_type = data["event_type"]  # KeyError if missing
-    timestamp = data["timestamp"]
-    user_id = data["user_id"]
+    event_type = data.get("event_type")
+    timestamp = data.get("timestamp")
+    user_id = data.get("user_id")
 
-    # ❌ LATENCY: Simulating slow pipeline processing
+    if not all([event_type, timestamp, user_id]):
+        return jsonify({"error": "missing required fields: event_type, timestamp, user_id"}), 400
+
     processing_time = random.uniform(0.5, 3.0)
     time.sleep(processing_time)
 
@@ -61,23 +80,27 @@ def ingest_event():
         "processing_time_ms": int(processing_time * 1000),
     }
 
-    # ❌ BUG: Memory leak - never evicts old events
     events_buffer.append(event)
     processed_count += 1
 
     return jsonify(event), 201
 
+
 @app.route("/api/v1/events/batch", methods=["POST"])
 def ingest_batch():
     global processed_count, error_count
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not data or not isinstance(data, dict):
+        return jsonify({"error": "invalid JSON body"}), 400
+
     events = data.get("events", [])
+    if not isinstance(events, list):
+        return jsonify({"error": "'events' must be a list"}), 400
 
     results = []
     for evt in events:
         try:
-            # ❌ LATENCY: Processing each event sequentially
             time.sleep(random.uniform(0.1, 0.5))
             processed_count += 1
             events_buffer.append(evt)
@@ -92,9 +115,9 @@ def ingest_batch():
         "results": results,
     })
 
+
 @app.route("/api/v1/analytics/summary")
 def summary():
-    # ❌ LATENCY: Computes over entire buffer every time
     event_types = {}
     for evt in events_buffer:
         et = evt.get("event_type", "unknown")
@@ -109,102 +132,19 @@ def summary():
         "buffer_size": len(events_buffer),
     })
 
-# ❌ VULNERABILITY: Admin endpoint with no auth that can delete all data
+
 @app.route("/api/v1/admin/flush", methods=["POST"])
+@require_admin
 def flush_buffer():
     global events_buffer, processed_count, error_count
     old_count = len(events_buffer)
     events_buffer = []
     processed_count = 0
     error_count = 0
+    logger.info("Buffer flushed by admin (%d events cleared)", old_count)
     return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
 
-# ❌ VULNERABILITY: Exposes internal pipeline config
-@app.route("/api/v1/admin/config")
-def config():
-    return jsonify({
-        "kafka_brokers": "kafka-1.walmart.internal:9092,kafka-2.walmart.internal:9092",
-        "consumer_group": "analytics-pipeline-prod",
-        "batch_size": 1000,
-        "processing_threads": 4,
-        "s3_bucket": "s3://walmart-analytics-prod/raw-events/",
-        "aws_access_key": "AKIAIOSFODNN7EXAMPLE",
-        "aws_secret_key": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-    })
-
-@app.route("/metrics")
-def metrics():
-    return f"""# HELP analytics_events_processed_total Total events processed
-# TYPE analytics_events_processed_total counter
-analytics_events_processed_total {processed_count}
-# HELP analytics_events_buffer_size Current buffer size (memory leak)
-# TYPE analytics_events_buffer_size gauge
-analytics_events_buffer_size {len(events_buffer)}
-# HELP analytics_errors_total Total processing errors
-# TYPE analytics_errors_total counter
-analytics_errors_total {error_count}
-# HELP analytics_service_up Service health
-# TYPE analytics_service_up gauge
-analytics_service_up 1
-"""
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")))
-# Schema validator
-# DLQ handler
-# Circular buffer
-# Use IAM roles
-# Sliding window aggregation
-# Async processor
-# Funnel analysis
-# JSON error handling
-
-
-# --- security: add rate limiting to processor ---
-"""Tests for processor in analytics-pipeline."""
-import pytest
-import time
-
-
-class TestProcessor:
-    """Test suite for processor operations."""
-
-    def test_health_endpoint(self, client):
-        """Health endpoint should return UP."""
-        response = client.get("/health")
-        assert response.status_code == 200
-        data = response.get_json()
-
-
-# --- refactor: extract pipeline into separate module ---
-"""Tests for validator in analytics-pipeline."""
-import pytest
-import time
-
-
-class TestValidator:
-    """Test suite for validator operations."""
-
-    def test_health_endpoint(self, client):
-
-
-# --- feat: add funnel analysis endpoint ---
-"""Module for real-time dashboard in analytics-pipeline."""
-import logging
-import time
-from functools import lru_cache
-from typing import Optional, Dict, List
-
-logger = logging.getLogger("analytics-pipeline.validator")
-
-
-class ValidatorHandler:
-    """Handles validator operations for analytics-pipeline."""
-
-    def __init__(self, config: Optional[Dict] = None):
-        self.config = config or {}
-        self._cache = {}
-        self._metrics = {"requests": 0, "errors": 0, "latency_sum": 0}
-        logger.info(f"Initialized validator handler")
-
-    def process(self, data: Dict) -> Dict:
+    port = int(os.environ.get("PORT", 8080))
+    app.run(host="0.0.0.0", port=port)
