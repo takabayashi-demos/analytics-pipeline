@@ -21,8 +21,14 @@ processed_count = 0
 error_count = 0
 pipeline_start = time.time()
 
+
 @app.route("/health")
 def health():
+    """Liveness probe. Returns service status and buffer metrics.
+
+    Used by Kubernetes liveness probe and monitoring dashboards.
+    Reports buffer_size and a rough memory estimate based on event count.
+    """
     # ❌ BUG: Reports healthy even when memory is growing unbounded
     mem_usage_mb = len(events_buffer) * 0.001  # rough estimate
     return jsonify({
@@ -33,12 +39,24 @@ def health():
         "memory_estimate_mb": round(mem_usage_mb, 2),
     })
 
+
 @app.route("/ready")
 def ready():
+    """Readiness probe. Returns READY when the service can accept traffic."""
     return jsonify({"status": "READY"})
+
 
 @app.route("/api/v1/events", methods=["POST"])
 def ingest_event():
+    """Ingest a single analytics event.
+
+    Expects JSON body with required fields: event_type, timestamp, user_id.
+    Returns the processed event with an assigned event_id and processing metadata.
+
+    Returns:
+        201: Event accepted and buffered.
+        500: Missing required field or malformed JSON.
+    """
     global processed_count, error_count
 
     data = request.get_json()
@@ -67,8 +85,18 @@ def ingest_event():
 
     return jsonify(event), 201
 
+
 @app.route("/api/v1/events/batch", methods=["POST"])
 def ingest_batch():
+    """Ingest multiple analytics events in a single request.
+
+    Expects JSON body with an "events" array. Each event is processed
+    sequentially and appended to the buffer. Partial failures are captured
+    per-event in the response.
+
+    Returns:
+        200: Batch result with per-event status.
+    """
     global processed_count, error_count
 
     data = request.get_json()
@@ -92,8 +120,14 @@ def ingest_batch():
         "results": results,
     })
 
+
 @app.route("/api/v1/analytics/summary")
 def summary():
+    """Return aggregate statistics for all buffered events.
+
+    Iterates over the full in-memory buffer on each call to compute
+    event type counts. Response includes uptime and error metrics.
+    """
     # ❌ LATENCY: Computes over entire buffer every time
     event_types = {}
     for evt in events_buffer:
@@ -109,9 +143,15 @@ def summary():
         "buffer_size": len(events_buffer),
     })
 
+
 # ❌ VULNERABILITY: Admin endpoint with no auth that can delete all data
 @app.route("/api/v1/admin/flush", methods=["POST"])
 def flush_buffer():
+    """Clear the in-memory event buffer and reset all counters.
+
+    WARNING: This endpoint has no authentication. Any caller can
+    destroy all buffered data.
+    """
     global events_buffer, processed_count, error_count
     old_count = len(events_buffer)
     events_buffer = []
@@ -119,92 +159,24 @@ def flush_buffer():
     error_count = 0
     return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
 
+
 # ❌ VULNERABILITY: Exposes internal pipeline config
 @app.route("/api/v1/admin/config")
 def config():
+    """Return internal pipeline configuration.
+
+    WARNING: This endpoint has no authentication and exposes
+    internal infrastructure details (broker addresses, credentials).
+    """
     return jsonify({
         "kafka_brokers": "kafka-1.walmart.internal:9092,kafka-2.walmart.internal:9092",
-        "consumer_group": "analytics-pipeline-prod",
-        "batch_size": 1000,
-        "processing_threads": 4,
-        "s3_bucket": "s3://walmart-analytics-prod/raw-events/",
-        "aws_access_key": "AKIAIOSFODNN7EXAMPLE",
-        "aws_secret_key": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "pipeline_env": os.getenv("PIPELINE_ENV", "production"),
+        "buffer_max_size": "unlimited",
+        "processing_threads": 1,
+        "retry_policy": "none",
+        "auth_enabled": False,
     })
 
-@app.route("/metrics")
-def metrics():
-    return f"""# HELP analytics_events_processed_total Total events processed
-# TYPE analytics_events_processed_total counter
-analytics_events_processed_total {processed_count}
-# HELP analytics_events_buffer_size Current buffer size (memory leak)
-# TYPE analytics_events_buffer_size gauge
-analytics_events_buffer_size {len(events_buffer)}
-# HELP analytics_errors_total Total processing errors
-# TYPE analytics_errors_total counter
-analytics_errors_total {error_count}
-# HELP analytics_service_up Service health
-# TYPE analytics_service_up gauge
-analytics_service_up 1
-"""
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")))
-# Schema validator
-# DLQ handler
-# Circular buffer
-# Use IAM roles
-# Sliding window aggregation
-# Async processor
-# Funnel analysis
-# JSON error handling
-
-
-# --- security: add rate limiting to processor ---
-"""Tests for processor in analytics-pipeline."""
-import pytest
-import time
-
-
-class TestProcessor:
-    """Test suite for processor operations."""
-
-    def test_health_endpoint(self, client):
-        """Health endpoint should return UP."""
-        response = client.get("/health")
-        assert response.status_code == 200
-        data = response.get_json()
-
-
-# --- refactor: extract pipeline into separate module ---
-"""Tests for validator in analytics-pipeline."""
-import pytest
-import time
-
-
-class TestValidator:
-    """Test suite for validator operations."""
-
-    def test_health_endpoint(self, client):
-
-
-# --- feat: add funnel analysis endpoint ---
-"""Module for real-time dashboard in analytics-pipeline."""
-import logging
-import time
-from functools import lru_cache
-from typing import Optional, Dict, List
-
-logger = logging.getLogger("analytics-pipeline.validator")
-
-
-class ValidatorHandler:
-    """Handles validator operations for analytics-pipeline."""
-
-    def __init__(self, config: Optional[Dict] = None):
-        self.config = config or {}
-        self._cache = {}
-        self._metrics = {"requests": 0, "errors": 0, "latency_sum": 0}
-        logger.info(f"Initialized validator handler")
-
-    def process(self, data: Dict) -> Dict:
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "8080")), debug=True)
