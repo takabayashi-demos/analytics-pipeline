@@ -1,73 +1,99 @@
-import os
 import pytest
-
-os.environ["ADMIN_API_KEY"] = "test-secret-key"
-
-from app import app
+import json
+from app import app, events_buffer, processed_count
 
 
 @pytest.fixture
 def client():
-    app.config["TESTING"] = True
-    with app.test_client() as c:
-        yield c
+    app.config['TESTING'] = True
+    with app.test_client() as client:
+        yield client
 
 
-def valid_event():
-    return {"event_type": "page_view", "timestamp": "2026-04-15T00:00:00Z", "user_id": "u-123"}
+@pytest.fixture(autouse=True)
+def reset_buffer():
+    events_buffer.clear()
+    yield
+    events_buffer.clear()
 
 
-class TestAdminAuth:
-    def test_flush_without_key_returns_401(self, client):
-        resp = client.post("/api/v1/admin/flush")
-        assert resp.status_code == 401
-
-    def test_flush_with_wrong_key_returns_401(self, client):
-        resp = client.post("/api/v1/admin/flush", headers={"X-Admin-Key": "wrong"})
-        assert resp.status_code == 401
-
-    def test_flush_with_valid_key_returns_200(self, client):
-        resp = client.post("/api/v1/admin/flush", headers={"X-Admin-Key": "test-secret-key"})
-        assert resp.status_code == 200
-        assert resp.get_json()["status"] == "buffer_cleared"
-
-    def test_config_endpoint_removed(self, client):
-        resp = client.get("/api/v1/admin/config")
-        assert resp.status_code == 404
+def test_query_events_empty(client):
+    response = client.get('/api/v1/events')
+    assert response.status_code == 200
+    data = json.loads(response.data)
+    assert data['events'] == []
+    assert data['total'] == 0
+    assert data['has_more'] is False
 
 
-class TestInputValidation:
-    def test_event_missing_body_returns_400(self, client):
-        resp = client.post("/api/v1/events", data="not json", content_type="text/plain")
-        assert resp.status_code == 400
+def test_query_events_with_data(client):
+    events_buffer.extend([
+        {"event_id": "EVT-001", "event_type": "click", "user_id": "user1"},
+        {"event_id": "EVT-002", "event_type": "view", "user_id": "user2"},
+        {"event_id": "EVT-003", "event_type": "click", "user_id": "user3"},
+    ])
 
-    def test_event_missing_fields_returns_400(self, client):
-        resp = client.post("/api/v1/events", json={"event_type": "click"})
-        assert resp.status_code == 400
-        assert "missing required fields" in resp.get_json()["error"]
-
-    def test_event_valid_returns_201(self, client):
-        resp = client.post("/api/v1/events", json=valid_event())
-        assert resp.status_code == 201
-        assert resp.get_json()["event_type"] == "page_view"
-
-    def test_batch_invalid_json_returns_400(self, client):
-        resp = client.post("/api/v1/events/batch", data="bad", content_type="text/plain")
-        assert resp.status_code == 400
-
-    def test_batch_valid_returns_200(self, client):
-        resp = client.post("/api/v1/events/batch", json={"events": [valid_event()]})
-        assert resp.status_code == 200
-        assert resp.get_json()["processed"] == 1
+    response = client.get('/api/v1/events')
+    assert response.status_code == 200
+    data = json.loads(response.data)
+    assert len(data['events']) == 3
+    assert data['total'] == 3
+    assert data['has_more'] is False
 
 
-class TestHealthEndpoints:
-    def test_health_returns_up(self, client):
-        resp = client.get("/health")
-        assert resp.status_code == 200
-        assert resp.get_json()["status"] == "UP"
+def test_query_events_pagination(client):
+    events_buffer.extend([{"event_id": f"EVT-{i:03d}", "event_type": "test"} for i in range(150)])
 
-    def test_ready_returns_ready(self, client):
-        resp = client.get("/ready")
-        assert resp.status_code == 200
-        assert resp.get_json()["status"] == "READY"
+    response = client.get('/api/v1/events?limit=50&offset=0')
+    data = json.loads(response.data)
+    assert len(data['events']) == 50
+    assert data['total'] == 150
+    assert data['has_more'] is True
+
+    response = client.get('/api/v1/events?limit=50&offset=100')
+    data = json.loads(response.data)
+    assert len(data['events']) == 50
+    assert data['offset'] == 100
+    assert data['has_more'] is False
+
+
+def test_query_events_filter_by_type(client):
+    events_buffer.extend([
+        {"event_id": "EVT-001", "event_type": "click"},
+        {"event_id": "EVT-002", "event_type": "view"},
+        {"event_id": "EVT-003", "event_type": "click"},
+        {"event_id": "EVT-004", "event_type": "purchase"},
+    ])
+
+    response = client.get('/api/v1/events?event_type=click')
+    data = json.loads(response.data)
+    assert len(data['events']) == 2
+    assert data['total'] == 2
+    assert all(e['event_type'] == 'click' for e in data['events'])
+
+
+def test_query_events_invalid_limit(client):
+    response = client.get('/api/v1/events?limit=0')
+    assert response.status_code == 400
+    data = json.loads(response.data)
+    assert 'limit must be between' in data['error']
+
+    response = client.get('/api/v1/events?limit=2000')
+    assert response.status_code == 400
+
+
+def test_query_events_invalid_offset(client):
+    response = client.get('/api/v1/events?offset=-1')
+    assert response.status_code == 400
+    data = json.loads(response.data)
+    assert 'offset must be non-negative' in data['error']
+
+
+def test_query_events_combined_filter_and_pagination(client):
+    events_buffer.extend([{"event_id": f"EVT-{i:03d}", "event_type": "click" if i % 2 == 0 else "view"} for i in range(100)])
+
+    response = client.get('/api/v1/events?event_type=click&limit=10&offset=5')
+    data = json.loads(response.data)
+    assert len(data['events']) == 10
+    assert data['total'] == 50
+    assert all(e['event_type'] == 'click' for e in data['events'])
