@@ -9,6 +9,7 @@ KNOWN ISSUES:
 from flask import Flask, request, jsonify
 import os, time, random, logging, threading
 from functools import wraps
+from collections import defaultdict
 
 app = Flask(__name__)
 logging.basicConfig(level=logging.DEBUG)
@@ -21,6 +22,10 @@ pipeline_start = time.time()
 
 ADMIN_API_KEY = os.environ.get("ADMIN_API_KEY")
 
+rate_limit_store = defaultdict(list)
+RATE_LIMIT_WINDOW = 60
+RATE_LIMIT_MAX_REQUESTS = 100
+
 
 def require_admin(f):
     @wraps(f)
@@ -32,6 +37,29 @@ def require_admin(f):
         if not provided or provided != ADMIN_API_KEY:
             logger.warning("Unauthorized admin access attempt from %s", request.remote_addr)
             return jsonify({"error": "unauthorized"}), 401
+        return f(*args, **kwargs)
+    return decorated
+
+
+def rate_limit(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        client_ip = request.remote_addr
+        now = time.time()
+        
+        rate_limit_store[client_ip] = [
+            ts for ts in rate_limit_store[client_ip]
+            if now - ts < RATE_LIMIT_WINDOW
+        ]
+        
+        if len(rate_limit_store[client_ip]) >= RATE_LIMIT_MAX_REQUESTS:
+            logger.warning("Rate limit exceeded for %s", client_ip)
+            return jsonify({
+                "error": "rate limit exceeded",
+                "retry_after": RATE_LIMIT_WINDOW
+            }), 429
+        
+        rate_limit_store[client_ip].append(now)
         return f(*args, **kwargs)
     return decorated
 
@@ -54,6 +82,7 @@ def ready():
 
 
 @app.route("/api/v1/events", methods=["POST"])
+@rate_limit
 def ingest_event():
     global processed_count, error_count
 
@@ -87,6 +116,7 @@ def ingest_event():
 
 
 @app.route("/api/v1/events/batch", methods=["POST"])
+@rate_limit
 def ingest_batch():
     global processed_count, error_count
 
@@ -117,6 +147,7 @@ def ingest_batch():
 
 
 @app.route("/api/v1/analytics/summary")
+@require_admin
 def summary():
     event_types = {}
     for evt in events_buffer:
@@ -133,18 +164,6 @@ def summary():
     })
 
 
-@app.route("/api/v1/admin/flush", methods=["POST"])
-@require_admin
-def flush_buffer():
-    global events_buffer, processed_count, error_count
-    old_count = len(events_buffer)
-    events_buffer = []
-    processed_count = 0
-    error_count = 0
-    logger.info("Buffer flushed by admin (%d events cleared)", old_count)
-    return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
-
-
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    port = int(os.environ.get("PORT", 5007))
+    app.run(host="0.0.0.0", port=port, debug=True)
