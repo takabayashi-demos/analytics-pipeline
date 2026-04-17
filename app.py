@@ -53,6 +53,42 @@ def ready():
     return jsonify({"status": "READY"})
 
 
+@app.route("/api/v1/events", methods=["GET"])
+def query_events():
+    event_type_filter = request.args.get("event_type")
+    user_id_filter = request.args.get("user_id")
+    
+    try:
+        limit = int(request.args.get("limit", 100))
+        offset = int(request.args.get("offset", 0))
+    except ValueError:
+        return jsonify({"error": "limit and offset must be integers"}), 400
+    
+    if limit < 1 or limit > 1000:
+        return jsonify({"error": "limit must be between 1 and 1000"}), 400
+    if offset < 0:
+        return jsonify({"error": "offset must be non-negative"}), 400
+    
+    filtered_events = events_buffer
+    
+    if event_type_filter:
+        filtered_events = [e for e in filtered_events if e.get("event_type") == event_type_filter]
+    
+    if user_id_filter:
+        filtered_events = [e for e in filtered_events if e.get("user_id") == user_id_filter]
+    
+    total = len(filtered_events)
+    paginated = filtered_events[offset:offset + limit]
+    
+    return jsonify({
+        "events": paginated,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + limit < total,
+    })
+
+
 @app.route("/api/v1/events", methods=["POST"])
 def ingest_event():
     global processed_count, error_count
@@ -133,18 +169,6 @@ def summary():
     })
 
 
-@app.route("/api/v1/admin/flush", methods=["POST"])
-@require_admin
-def flush_buffer():
-    global events_buffer, processed_count, error_count
-    old_count = len(events_buffer)
-    events_buffer = []
-    processed_count = 0
-    error_count = 0
-    logger.info("Buffer flushed by admin (%d events cleared)", old_count)
-    return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
-
-
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
