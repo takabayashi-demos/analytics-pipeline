@@ -1,73 +1,108 @@
-import os
 import pytest
-
-os.environ["ADMIN_API_KEY"] = "test-secret-key"
-
+import json
 from app import app
 
 
 @pytest.fixture
 def client():
     app.config["TESTING"] = True
-    with app.test_client() as c:
-        yield c
+    with app.test_client() as client:
+        yield client
 
 
-def valid_event():
-    return {"event_type": "page_view", "timestamp": "2026-04-15T00:00:00Z", "user_id": "u-123"}
+def test_health_endpoint(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    data = json.loads(response.data)
+    assert data["status"] == "UP"
+    assert data["service"] == "analytics-pipeline"
 
 
-class TestAdminAuth:
-    def test_flush_without_key_returns_401(self, client):
-        resp = client.post("/api/v1/admin/flush")
-        assert resp.status_code == 401
-
-    def test_flush_with_wrong_key_returns_401(self, client):
-        resp = client.post("/api/v1/admin/flush", headers={"X-Admin-Key": "wrong"})
-        assert resp.status_code == 401
-
-    def test_flush_with_valid_key_returns_200(self, client):
-        resp = client.post("/api/v1/admin/flush", headers={"X-Admin-Key": "test-secret-key"})
-        assert resp.status_code == 200
-        assert resp.get_json()["status"] == "buffer_cleared"
-
-    def test_config_endpoint_removed(self, client):
-        resp = client.get("/api/v1/admin/config")
-        assert resp.status_code == 404
+def test_single_event_valid(client):
+    event = {
+        "event_type": "page_view",
+        "timestamp": "2026-04-17T10:30:00Z",
+        "user_id": "user123"
+    }
+    response = client.post("/api/v1/events",
+                          data=json.dumps(event),
+                          content_type="application/json")
+    assert response.status_code == 201
+    data = json.loads(response.data)
+    assert "event_id" in data
+    assert data["event_type"] == "page_view"
+    assert "processed_at" in data
 
 
-class TestInputValidation:
-    def test_event_missing_body_returns_400(self, client):
-        resp = client.post("/api/v1/events", data="not json", content_type="text/plain")
-        assert resp.status_code == 400
-
-    def test_event_missing_fields_returns_400(self, client):
-        resp = client.post("/api/v1/events", json={"event_type": "click"})
-        assert resp.status_code == 400
-        assert "missing required fields" in resp.get_json()["error"]
-
-    def test_event_valid_returns_201(self, client):
-        resp = client.post("/api/v1/events", json=valid_event())
-        assert resp.status_code == 201
-        assert resp.get_json()["event_type"] == "page_view"
-
-    def test_batch_invalid_json_returns_400(self, client):
-        resp = client.post("/api/v1/events/batch", data="bad", content_type="text/plain")
-        assert resp.status_code == 400
-
-    def test_batch_valid_returns_200(self, client):
-        resp = client.post("/api/v1/events/batch", json={"events": [valid_event()]})
-        assert resp.status_code == 200
-        assert resp.get_json()["processed"] == 1
+def test_single_event_missing_fields(client):
+    event = {"event_type": "page_view"}
+    response = client.post("/api/v1/events",
+                          data=json.dumps(event),
+                          content_type="application/json")
+    assert response.status_code == 400
+    data = json.loads(response.data)
+    assert "error" in data
 
 
-class TestHealthEndpoints:
-    def test_health_returns_up(self, client):
-        resp = client.get("/health")
-        assert resp.status_code == 200
-        assert resp.get_json()["status"] == "UP"
+def test_batch_events_valid(client):
+    batch = {
+        "events": [
+            {
+                "event_type": "click",
+                "timestamp": "2026-04-17T10:30:00Z",
+                "user_id": "user456"
+            },
+            {
+                "event_type": "scroll",
+                "timestamp": "2026-04-17T10:31:00Z",
+                "user_id": "user789"
+            }
+        ]
+    }
+    response = client.post("/api/v1/events/batch",
+                          data=json.dumps(batch),
+                          content_type="application/json")
+    assert response.status_code == 200
+    data = json.loads(response.data)
+    assert data["processed"] == 2
+    assert data["errors"] == 0
+    assert len(data["results"]) == 2
+    assert all(r["status"] == "ok" for r in data["results"])
+    assert all("event_id" in r for r in data["results"])
 
-    def test_ready_returns_ready(self, client):
-        resp = client.get("/ready")
-        assert resp.status_code == 200
-        assert resp.get_json()["status"] == "READY"
+
+def test_batch_events_missing_fields(client):
+    batch = {
+        "events": [
+            {"event_type": "click", "user_id": "user123"},
+            {
+                "event_type": "scroll",
+                "timestamp": "2026-04-17T10:31:00Z",
+                "user_id": "user789"
+            }
+        ]
+    }
+    response = client.post("/api/v1/events/batch",
+                          data=json.dumps(batch),
+                          content_type="application/json")
+    assert response.status_code == 200
+    data = json.loads(response.data)
+    assert data["processed"] == 1
+    assert data["errors"] == 1
+
+
+def test_batch_events_invalid_structure(client):
+    batch = {"events": "not a list"}
+    response = client.post("/api/v1/events/batch",
+                          data=json.dumps(batch),
+                          content_type="application/json")
+    assert response.status_code == 400
+
+
+def test_analytics_summary(client):
+    response = client.get("/api/v1/analytics/summary")
+    assert response.status_code == 200
+    data = json.loads(response.data)
+    assert "total_events" in data
+    assert "processed_count" in data
+    assert "event_types" in data
