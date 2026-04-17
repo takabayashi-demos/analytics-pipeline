@@ -133,18 +133,42 @@ def summary():
     })
 
 
-@app.route("/api/v1/admin/flush", methods=["POST"])
+@app.route("/api/v1/admin/drain", methods=["POST"])
 @require_admin
-def flush_buffer():
-    global events_buffer, processed_count, error_count
-    old_count = len(events_buffer)
-    events_buffer = []
-    processed_count = 0
-    error_count = 0
-    logger.info("Buffer flushed by admin (%d events cleared)", old_count)
-    return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
+def drain_buffer():
+    """Drain events from the buffer to free memory.
+    
+    Accepts optional query params:
+    - max_age_seconds: only drain events older than this (default: drain all)
+    - limit: max number of events to drain (default: no limit)
+    """
+    global events_buffer
+    
+    max_age = request.args.get("max_age_seconds", type=int)
+    limit = request.args.get("limit", type=int)
+    
+    initial_size = len(events_buffer)
+    current_time = time.time()
+    
+    if max_age:
+        cutoff_time = current_time - max_age
+        events_buffer = [e for e in events_buffer if e.get("processed_at", 0) >= cutoff_time]
+    elif limit:
+        events_buffer = events_buffer[-limit:] if limit < len(events_buffer) else events_buffer
+    else:
+        events_buffer = []
+    
+    drained_count = initial_size - len(events_buffer)
+    
+    logger.info("Buffer drained: %d events removed, %d remaining", drained_count, len(events_buffer))
+    
+    return jsonify({
+        "drained": drained_count,
+        "remaining": len(events_buffer),
+        "initial_size": initial_size,
+    })
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=True)
