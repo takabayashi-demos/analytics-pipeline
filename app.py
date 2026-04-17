@@ -117,6 +117,7 @@ def ingest_batch():
 
 
 @app.route("/api/v1/analytics/summary")
+@require_admin
 def summary():
     event_types = {}
     for evt in events_buffer:
@@ -133,18 +134,6 @@ def summary():
     })
 
 
-@app.route("/api/v1/admin/flush", methods=["POST"])
-@require_admin
-def flush_buffer():
-    global events_buffer, processed_count, error_count
-    old_count = len(events_buffer)
-    events_buffer = []
-    processed_count = 0
-    error_count = 0
-    logger.info("Buffer flushed by admin (%d events cleared)", old_count)
-    return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
-
-
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    port = int(os.environ.get("PORT", 5007))
+    app.run(host="0.0.0.0", port=port, debug=True)
