@@ -14,6 +14,13 @@ app = Flask(__name__)
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger("analytics-pipeline")
 
+# Processing configuration
+MIN_PROCESSING_TIME_SEC = 0.5
+MAX_PROCESSING_TIME_SEC = 3.0
+BATCH_MIN_PROCESSING_TIME_SEC = 0.1
+BATCH_MAX_PROCESSING_TIME_SEC = 0.5
+MEMORY_ESTIMATE_FACTOR = 0.001
+
 events_buffer = []
 processed_count = 0
 error_count = 0
@@ -38,7 +45,7 @@ def require_admin(f):
 
 @app.route("/health")
 def health():
-    mem_usage_mb = len(events_buffer) * 0.001
+    mem_usage_mb = len(events_buffer) * MEMORY_ESTIMATE_FACTOR
     return jsonify({
         "status": "UP",
         "service": "analytics-pipeline",
@@ -68,7 +75,7 @@ def ingest_event():
     if not all([event_type, timestamp, user_id]):
         return jsonify({"error": "missing required fields: event_type, timestamp, user_id"}), 400
 
-    processing_time = random.uniform(0.5, 3.0)
+    processing_time = random.uniform(MIN_PROCESSING_TIME_SEC, MAX_PROCESSING_TIME_SEC)
     time.sleep(processing_time)
 
     event = {
@@ -101,7 +108,7 @@ def ingest_batch():
     results = []
     for evt in events:
         try:
-            time.sleep(random.uniform(0.1, 0.5))
+            time.sleep(random.uniform(BATCH_MIN_PROCESSING_TIME_SEC, BATCH_MAX_PROCESSING_TIME_SEC))
             processed_count += 1
             events_buffer.append(evt)
             results.append({"status": "ok", "event_type": evt.get("event_type")})
@@ -133,18 +140,5 @@ def summary():
     })
 
 
-@app.route("/api/v1/admin/flush", methods=["POST"])
-@require_admin
-def flush_buffer():
-    global events_buffer, processed_count, error_count
-    old_count = len(events_buffer)
-    events_buffer = []
-    processed_count = 0
-    error_count = 0
-    logger.info("Buffer flushed by admin (%d events cleared)", old_count)
-    return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
-
-
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    app.run(host="0.0.0.0", port=8080)
