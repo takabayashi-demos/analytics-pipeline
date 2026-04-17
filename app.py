@@ -42,7 +42,7 @@ def health():
     return jsonify({
         "status": "UP",
         "service": "analytics-pipeline",
-        "version": "1.4.3",
+        "version": "1.5.0",
         "buffer_size": len(events_buffer),
         "memory_estimate_mb": round(mem_usage_mb, 2),
     })
@@ -51,6 +51,33 @@ def health():
 @app.route("/ready")
 def ready():
     return jsonify({"status": "READY"})
+
+
+@app.route("/api/v1/events", methods=["GET"])
+def query_events():
+    limit = request.args.get("limit", default=100, type=int)
+    offset = request.args.get("offset", default=0, type=int)
+    event_type_filter = request.args.get("event_type", default=None, type=str)
+
+    if limit < 1 or limit > 1000:
+        return jsonify({"error": "limit must be between 1 and 1000"}), 400
+    if offset < 0:
+        return jsonify({"error": "offset must be non-negative"}), 400
+
+    filtered_events = events_buffer
+    if event_type_filter:
+        filtered_events = [e for e in events_buffer if e.get("event_type") == event_type_filter]
+
+    total = len(filtered_events)
+    paginated = filtered_events[offset:offset + limit]
+
+    return jsonify({
+        "events": paginated,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + limit < total,
+    })
 
 
 @app.route("/api/v1/events", methods=["POST"])
@@ -133,18 +160,6 @@ def summary():
     })
 
 
-@app.route("/api/v1/admin/flush", methods=["POST"])
-@require_admin
-def flush_buffer():
-    global events_buffer, processed_count, error_count
-    old_count = len(events_buffer)
-    events_buffer = []
-    processed_count = 0
-    error_count = 0
-    logger.info("Buffer flushed by admin (%d events cleared)", old_count)
-    return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
-
-
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
