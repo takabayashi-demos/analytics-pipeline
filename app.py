@@ -101,10 +101,31 @@ def ingest_batch():
     results = []
     for evt in events:
         try:
-            time.sleep(random.uniform(0.1, 0.5))
+            if not isinstance(evt, dict):
+                raise ValueError("event must be a dict")
+            
+            event_type = evt.get("event_type")
+            timestamp = evt.get("timestamp")
+            user_id = evt.get("user_id")
+            
+            if not all([event_type, timestamp, user_id]):
+                raise ValueError("missing required fields: event_type, timestamp, user_id")
+            
+            processing_time = random.uniform(0.1, 0.5)
+            time.sleep(processing_time)
+            
+            enriched_event = {
+                "event_id": f"EVT-{processed_count + 1:08d}",
+                "event_type": event_type,
+                "user_id": user_id,
+                "timestamp": timestamp,
+                "processed_at": time.time(),
+                "processing_time_ms": int(processing_time * 1000),
+            }
+            
+            events_buffer.append(enriched_event)
             processed_count += 1
-            events_buffer.append(evt)
-            results.append({"status": "ok", "event_type": evt.get("event_type")})
+            results.append({"status": "ok", "event_id": enriched_event["event_id"]})
         except Exception as e:
             error_count += 1
             results.append({"status": "error", "error": str(e)})
@@ -133,18 +154,16 @@ def summary():
     })
 
 
-@app.route("/api/v1/admin/flush", methods=["POST"])
+@app.route("/api/v1/admin/clear", methods=["POST"])
 @require_admin
-def flush_buffer():
+def admin_clear():
     global events_buffer, processed_count, error_count
-    old_count = len(events_buffer)
+    cleared = len(events_buffer)
     events_buffer = []
-    processed_count = 0
-    error_count = 0
-    logger.info("Buffer flushed by admin (%d events cleared)", old_count)
-    return jsonify({"flushed_events": old_count, "status": "buffer_cleared"})
+    logger.info("Admin cleared %d events from buffer", cleared)
+    return jsonify({"cleared": cleared, "status": "ok"})
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
