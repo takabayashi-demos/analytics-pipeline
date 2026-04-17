@@ -43,6 +43,24 @@ def require_admin(f):
     return decorated
 
 
+def validate_event_data(data):
+    """Validate event data structure and required fields.
+    
+    Returns:
+        tuple: (is_valid, error_message, error_code)
+    """
+    if not data or not isinstance(data, dict):
+        return False, "invalid JSON body", 400
+    
+    required_fields = ["event_type", "timestamp", "user_id"]
+    missing_fields = [f for f in required_fields if not data.get(f)]
+    
+    if missing_fields:
+        return False, f"missing required fields: {', '.join(missing_fields)}", 400
+    
+    return True, None, None
+
+
 @app.route("/health")
 def health():
     mem_usage_mb = len(events_buffer) * MEMORY_ESTIMATE_FACTOR
@@ -65,30 +83,30 @@ def ingest_event():
     global processed_count, error_count
 
     data = request.get_json(silent=True)
-    if not data or not isinstance(data, dict):
-        return jsonify({"error": "invalid JSON body"}), 400
-
-    event_type = data.get("event_type")
-    timestamp = data.get("timestamp")
-    user_id = data.get("user_id")
-
-    if not all([event_type, timestamp, user_id]):
-        return jsonify({"error": "missing required fields: event_type, timestamp, user_id"}), 400
+    is_valid, error_msg, error_code = validate_event_data(data)
+    
+    if not is_valid:
+        logger.warning("Event validation failed: %s", error_msg)
+        return jsonify({"error": error_msg}), error_code
 
     processing_time = random.uniform(MIN_PROCESSING_TIME_SEC, MAX_PROCESSING_TIME_SEC)
     time.sleep(processing_time)
 
     event = {
         "event_id": f"EVT-{processed_count + 1:08d}",
-        "event_type": event_type,
-        "user_id": user_id,
-        "timestamp": timestamp,
+        "event_type": data["event_type"],
+        "user_id": data["user_id"],
+        "timestamp": data["timestamp"],
         "processed_at": time.time(),
         "processing_time_ms": int(processing_time * 1000),
     }
 
     events_buffer.append(event)
     processed_count += 1
+    
+    logger.debug("Event processed: %s (type=%s, user=%s, latency=%dms)",
+                event["event_id"], event["event_type"], event["user_id"],
+                event["processing_time_ms"])
 
     return jsonify(event), 201
 
@@ -114,10 +132,14 @@ def ingest_batch():
             results.append({"status": "ok", "event_type": evt.get("event_type")})
         except Exception as e:
             error_count += 1
+            logger.error("Batch event processing error: %s", str(e), exc_info=True)
             results.append({"status": "error", "error": str(e)})
 
+    success_count = len([r for r in results if r["status"] == "ok"])
+    logger.info("Batch processed: %d succeeded, %d failed", success_count, error_count)
+
     return jsonify({
-        "processed": len([r for r in results if r["status"] == "ok"]),
+        "processed": success_count,
         "errors": len([r for r in results if r["status"] == "error"]),
         "results": results,
     })
