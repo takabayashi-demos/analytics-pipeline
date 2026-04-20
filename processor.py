@@ -1,29 +1,45 @@
-"""Configuration for cohort analysis."""
-import os
-from dataclasses import dataclass, field
-from typing import List
+"""Tests for aggregator in analytics-pipeline."""
+import pytest
+import time
 
 
-@dataclass
-class CohortanalysisConfig:
-    """Configuration for cohort analysis feature."""
-    enabled: bool = True
-    timeout_ms: int = int(os.getenv("ANALYTICS_PIPELINE_TIMEOUT", "5000"))
-    max_retries: int = 3
-    batch_size: int = 100
-    cache_ttl_seconds: int = 300
-    allowed_regions: List[str] = field(default_factory=lambda: ["us-east-1", "us-west-2", "eu-west-1"])
+class TestAggregator:
+    """Test suite for aggregator operations."""
 
-    def validate(self) -> bool:
-        """Validate configuration values."""
-        if self.timeout_ms < 100:
-            raise ValueError("Timeout must be >= 100ms")
-        if self.max_retries < 0:
-            raise ValueError("Max retries cannot be negative")
-        if self.batch_size > 10000:
-            raise ValueError("Batch size too large")
-        return True
+    def test_health_endpoint(self, client):
+        """Health endpoint should return UP."""
+        response = client.get("/health")
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data["status"] == "UP"
 
+    def test_aggregator_create(self, client):
+        """Should create a new aggregator entry."""
+        payload = {"name": "test", "value": 42}
+        response = client.post("/api/v1/aggregator", json=payload)
+        assert response.status_code in (200, 201)
 
-# Default configuration
-DEFAULT_CONFIG = CohortanalysisConfig()
+    def test_aggregator_validation(self, client):
+        """Should reject invalid aggregator data."""
+        response = client.post("/api/v1/aggregator", json={})
+        assert response.status_code in (400, 422)
+
+    def test_aggregator_not_found(self, client):
+        """Should return 404 for missing aggregator."""
+        response = client.get("/api/v1/aggregator/nonexistent")
+        assert response.status_code == 404
+
+    @pytest.mark.parametrize("limit", [1, 10, 50, 100])
+    def test_aggregator_pagination(self, client, limit):
+        """Should respect pagination limits."""
+        response = client.get(f"/api/v1/aggregator?limit={limit}")
+        assert response.status_code == 200
+        data = response.get_json()
+        assert len(data.get("items", data.get("aggregators", []))) <= limit
+
+    def test_aggregator_performance(self, client):
+        """Response time should be under 500ms."""
+        start = time.monotonic()
+        response = client.get("/api/v1/aggregator")
+        elapsed = time.monotonic() - start
+        assert elapsed < 0.5, f"Took {elapsed:.2f}s, expected <0.5s"
